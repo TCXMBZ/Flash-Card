@@ -1,0 +1,31 @@
+services:
+  api:
+    build: ./backend
+    container_name: flash-card-api
+    environment:
+      PORT: 3000
+      DB_PATH: /data/flashcard.db
+      JWT_SECRET: ${JWT_SECRET:-dev-local-secret-change-me}
+    volumes:
+      - flashcard_data:/data
+    restart: unless-stopped
+
+  web:
+    build: .
+    container_name: flash-card-web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: flash-card-tunnel
+    command: tunnel --no-autoupdate --url http://web:80
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  flashcard_data:

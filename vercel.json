@@ -1,12 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
-  "buildCommand": "node tools/generate-config.js",
   "outputDirectory": ".",
   "cleanUrls": false,
+  "redirects": [
+    { "source": "/", "destination": "/app/", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/app", "destination": "/app/index.html" },
     { "source": "/app/", "destination": "/app/index.html" }
   ]
 }
-

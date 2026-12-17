@@ -1,44 +1,14 @@
 ﻿/**
- * Student Vocab - Hybrid App Engine (Supabase Integrated)
- * Connects with Supabase Auth, PostgreSQL Tables & RLS Policies
+ * Student Vocab - Hybrid App Engine (Local REST API)
+ * Connects with /api/v1 REST endpoints
  */
 
-// ==========================================
-// SUPABASE CLIENT INITIALIZATION
-// ==========================================
-let supabaseClient = null;
-
-function getSupabase() {
-  if (supabaseClient) return supabaseClient;
-  const config = window.SUPABASE_CONFIG;
-  if (!config || !config.url || !config.publishableKey || config.publishableKey.includes("YOUR_SUPABASE")) {
-    return null;
-  }
-  if (!window.supabase) {
-    console.error("Supabase JS Library ยังโหลดไม่เสร็จหรือถูกบล็อก");
-    return null;
-  }
-  try {
-    supabaseClient = window.supabase.createClient(config.url, config.publishableKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true
-      }
-    });
-    return supabaseClient;
-  } catch (err) {
-    console.error("Failed to initialize Supabase client:", err);
-    return null;
-  }
-}
-
-// Helper: แปลข้อความ Error จาก Supabase Auth ให้เป็นภาษาไทยที่เข้าใจง่าย
+// Helper: แปลข้อความ Error จาก Auth API ให้เป็นภาษาไทยที่เข้าใจง่าย
 function translateAuthError(message) {
   if (!message) return 'เกิดข้อผิดพลาดในการเชื่อมต่อ';
-  if (message.includes('Invalid login credentials')) return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
+  if (message.includes('Invalid login credentials') || message.includes('Invalid credentials')) return 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
   if (message.includes('Email not confirmed')) return 'กรุณายืนยันอีเมลในกล่องข้อความก่อนเข้าสู่ระบบ';
-  if (message.includes('User already registered')) return 'อีเมลนี้ได้ลงทะเบียนไว้แล้ว';
+  if (message.includes('User already registered') || message.includes('already exists')) return 'อีเมลหรือชื่อผู้ใช้นี้ได้ลงทะเบียนไว้แล้ว';
   if (message.includes('Password should be at least')) return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
   if (message.includes('rate limit')) return 'มีการส่งคำขอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่';
   return message;
@@ -201,12 +171,10 @@ let categoryNameToId = { 'TOEIC': 1, 'IT Vocab': 2, 'General English': 3 };
 let categoryIdToName = { 1: 'TOEIC', 2: 'IT Vocab', 3: 'General English' };
 
 async function loadCategories() {
-  const sb = getSupabase();
-  if (!sb) return;
-
   try {
-    const { data, error } = await sb.from('categories').select('*').order('category_id');
-    if (!error && data && data.length > 0) {
+    const res = await api.get('/categories');
+    const data = Array.isArray(res) ? res : (res && res.items ? res.items : []);
+    if (data.length > 0) {
       categoryNameToId = {};
       categoryIdToName = {};
       data.forEach(c => {
@@ -221,7 +189,7 @@ async function loadCategories() {
       }
     }
   } catch (err) {
-    console.warn('Error loading categories from Supabase, using defaults:', err);
+    console.warn('Error loading categories from API, using defaults:', err);
   }
 }
 
@@ -383,46 +351,15 @@ async function handleLoginSubmit(e) {
   const identifier = document.getElementById('login-identifier').value.trim();
   const password = document.getElementById('login-password').value;
 
-  const sb = getSupabase();
-  if (!sb) {
-    showToast('กรุณาระบุ Publishable Key ใน app/supabase-config.js');
-    return;
-  }
-
   showToast('กำลังเข้าสู่ระบบ...');
   try {
-    let emailToUse = identifier;
-
-    // ถ้าผู้ใช้กรอกเป็นชื่อผู้ใช้ (ไม่มี @) ให้ตรวจสอบ email จาก profile
-    if (!identifier.includes('@')) {
-      const { data: prof, error: pErr } = await sb
-        .from('profiles')
-        .select('id, username')
-        .eq('username', identifier)
-        .maybeSingle();
-
-      if (pErr || !prof) {
-        showToast('ไม่พบบัญชีนี้ กรุณาใช้อีเมลในการเข้าสู่ระบบ');
-        return;
-      }
-      showToast('กรุณาใช้อีเมลที่ใช้สมัครในการเข้าสู่ระบบ');
-      return;
-    }
-
-    const { data, error } = await sb.auth.signInWithPassword({
-      email: emailToUse,
-      password: password
-    });
-
-    if (error) {
-      showToast(`เข้าสู่ระบบไม่สำเร็จ: ${translateAuthError(error.message)}`);
-      return;
-    }
-
+    const res = await api.post('/auth/login', { identifier, password });
+    api.setToken(res.token);
     showToast('เข้าสู่ระบบสำเร็จ ยินดีต้อนรับ!');
-    await handleAuthSuccess(data.session);
+    const user = res.user || await api.get('/me');
+    await handleAuthSuccess(user);
   } catch (err) {
-    showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+    showToast(`เข้าสู่ระบบไม่สำเร็จ: ${translateAuthError(err.message)}`);
   }
 }
 
@@ -439,117 +376,54 @@ async function handleRegisterSubmit(e) {
     return;
   }
 
-  const sb = getSupabase();
-  if (!sb) {
-    showToast('กรุณาระบุ Publishable Key ใน app/supabase-config.js');
-    return;
-  }
-
   showToast('กำลังสร้างบัญชี...');
   try {
-    const { data, error } = await sb.auth.signUp({
-      email: email,
-      password: password,
-      options: {
-        data: {
-          full_name: fullName,
-          student_id: studentId,
-          username: username,
-          target_exam: 'TOEIC & IT Vocab'
-        }
-      }
+    const res = await api.post('/auth/register', {
+      email,
+      password,
+      username,
+      full_name: fullName,
+      student_id: studentId
     });
 
-    if (error) {
-      showToast(`สมัครไม่สำเร็จ: ${translateAuthError(error.message)}`);
-      return;
-    }
-
-    const authUser = data.user;
-    if (authUser) {
-      // บันทึกลงตาราง profiles
-      try {
-        await sb.from('profiles').upsert({
-          id: authUser.id,
-          username: username,
-          full_name: fullName,
-          student_id: studentId,
-          target_exam: 'TOEIC & IT Vocab'
-        });
-      } catch (profErr) {
-        console.warn('Could not upsert to profiles table:', profErr);
-      }
-
-      if (data.session) {
-        showToast('สมัครสมาชิกและเข้าสู่ระบบสำเร็จ!');
-        await handleAuthSuccess(data.session);
-      } else {
-        showToast('สมัครสำเร็จ! หากระบบต้องการยืนยัน โปรดตรวจสอบอีเมลของคุณ');
-        switchAuthTab(false);
-        document.getElementById('login-identifier').value = email;
-      }
+    if (res && res.token) {
+      api.setToken(res.token);
+      showToast('สมัครสมาชิกและเข้าสู่ระบบสำเร็จ!');
+      const user = res.user || await api.get('/me');
+      await handleAuthSuccess(user);
+    } else {
+      showToast('สมัครสำเร็จ! กรุณาเข้าสู่ระบบ');
+      switchAuthTab(false);
+      document.getElementById('login-identifier').value = email;
     }
   } catch (err) {
-    showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+    showToast(`สมัครไม่สำเร็จ: ${translateAuthError(err.message)}`);
   }
 }
 
 // ==========================================
 // AUTH SESSION HANDLER & DATA SYNC
 // ==========================================
-async function handleAuthSuccess(session) {
-  if (!session || !session.user) return;
-  const user = session.user;
-  state.currentUserId = user.id;
+async function handleAuthSuccess(user) {
+  if (!user) return;
+  const uid = user.user_id || user.id;
+  state.currentUserId = uid;
 
-  // โหลด Profile จากตาราง profiles หรือ fallback จาก user_metadata
-  const meta = user.user_metadata || {};
-  let userProfile = {
-    user_id: user.id.slice(0, 8),
-    full_user_id: user.id,
-    email: user.email,
-    username: meta.username || user.email.split('@')[0],
-    full_name: meta.full_name || 'ผู้ใช้งาน',
-    student_id: meta.student_id || '-',
-    target_exam: meta.target_exam || 'TOEIC & IT Vocab',
-    created_at: new Date(user.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }),
+  const createdAt = user.created_at
+    ? new Date(user.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })
+    : new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  state.user = {
+    user_id: String(uid).slice(0, 8),
+    full_user_id: uid,
+    email: user.email || '',
+    username: user.username || (user.email ? user.email.split('@')[0] : ''),
+    full_name: user.full_name || 'ผู้ใช้งาน',
+    student_id: user.student_id || '-',
+    target_exam: user.target_exam || 'TOEIC & IT Vocab',
+    created_at: createdAt,
     is_logged_in: true
   };
-
-  const sb = getSupabase();
-  if (sb) {
-    try {
-      const { data: prof, error: profErr } = await sb
-        .from('profiles')
-        .select('*')
-        .eq('id', user.id)
-        .maybeSingle();
-
-      if (!profErr && prof) {
-        if (prof.username) userProfile.username = prof.username;
-        if (prof.full_name) userProfile.full_name = prof.full_name;
-        if (prof.student_id) userProfile.student_id = prof.student_id;
-        if (prof.target_exam) userProfile.target_exam = prof.target_exam;
-        if (prof.created_at) {
-          const cd = new Date(prof.created_at);
-          userProfile.created_at = cd.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
-        }
-      } else if (!prof) {
-        // ถ้ายังไม่มีแถวในตาราง profiles ให้สร้างอัตโนมัติ
-        await sb.from('profiles').upsert({
-          id: user.id,
-          username: userProfile.username,
-          full_name: userProfile.full_name,
-          student_id: userProfile.student_id,
-          target_exam: userProfile.target_exam
-        });
-      }
-    } catch (e) {
-      console.warn('Profiles sync error:', e);
-    }
-  }
-
-  state.user = userProfile;
 
   // โหลด Categories, Flashcards และ ผลสอบล่าสุด
   await loadCategories();
@@ -561,29 +435,19 @@ async function handleAuthSuccess(session) {
 }
 
 // ==========================================
-// DATA FETCHERS (SUPABASE)
+// DATA FETCHERS (REST API)
 // ==========================================
 async function loadFlashcards() {
-  const sb = getSupabase();
-  if (!sb || !state.currentUserId) {
+  if (!state.currentUserId) {
     state.vocabs = [];
     return;
   }
 
   try {
-    const { data, error } = await sb
-      .from('flashcards')
-      .select('*')
-      .eq('user_id', state.currentUserId)
-      .order('created_at', { ascending: false });
+    const res = await api.get('/cards');
+    const data = Array.isArray(res) ? res : (res && res.items ? res.items : []);
 
-    if (error) {
-      console.error('Error loading flashcards:', error);
-      showToast('ไม่สามารถดึงข้อมูลคำศัพท์ได้');
-      return;
-    }
-
-    state.vocabs = (data || []).map(item => ({
+    state.vocabs = data.map(item => ({
       vocab_id: item.card_id,
       vocab_word: item.vocab_word,
       meaning_th: item.meaning_th,
@@ -594,27 +458,23 @@ async function loadFlashcards() {
       is_remembered: !!item.is_remembered
     }));
   } catch (err) {
-    console.error('Flashcard fetch error:', err);
+    console.error('Error loading flashcards:', err);
+    showToast('ไม่สามารถดึงข้อมูลคำศัพท์ได้');
   }
 }
 
 async function loadLatestQuiz() {
-  const sb = getSupabase();
-  if (!sb || !state.currentUserId) {
+  if (!state.currentUserId) {
     state.latestQuiz = null;
     return;
   }
 
   try {
-    const { data, error } = await sb
-      .from('quizzes')
-      .select('*')
-      .eq('user_id', state.currentUserId)
-      .order('tested_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const res = await api.get('/quizzes');
+    const list = Array.isArray(res) ? res : (res && res.items ? res.items : []);
+    const data = list.length > 0 ? list[0] : null;
 
-    if (!error && data) {
+    if (data) {
       const d = new Date(data.tested_at);
       const min = d.getMinutes() < 10 ? `0${d.getMinutes()}` : d.getMinutes();
       const dateStr = `${d.getDate()} ${thaiMonthShort(d.getMonth())} ${d.getFullYear() + 543} ${d.getHours()}:${min}`;
@@ -739,6 +599,11 @@ function renderFlashcards() {
     document.getElementById('card-front-word').innerText = "ไม่มีคำศัพท์ในหมวดนี้";
     document.getElementById('card-front-pos').innerText = "-";
     document.getElementById('card-front-cat').innerText = "-";
+    document.getElementById('card-front-meaning-preview').innerText = "";
+    document.getElementById('card-front-example').innerText = "";
+    document.getElementById('card-back-cat').innerText = "-";
+    document.getElementById('card-back-pos').innerText = "-";
+    document.getElementById('card-back-word').innerText = "-";
     document.getElementById('card-back-meaning').innerText = total === 0 ? "เพิ่มคำศัพท์ใหม่จากหน้าหลักได้เลย" : "กรุณาเลือกหมวดหมู่อื่น หรือเพิ่มคำศัพท์ใหม่";
     document.getElementById('card-back-example').innerText = "";
     document.getElementById('card-indicator').innerText = "0 / 0";
@@ -795,20 +660,10 @@ async function markCardRemembered(status) {
   if (currentList.length === 0) return;
 
   const currentCard = currentList[state.currentCardIndex];
-  const sb = getSupabase();
-  if (!sb || !state.currentUserId) return;
+  if (!state.currentUserId) return;
 
   try {
-    const { error } = await sb
-      .from('flashcards')
-      .update({ is_remembered: status })
-      .eq('card_id', currentCard.vocab_id)
-      .eq('user_id', state.currentUserId);
-
-    if (error) {
-      showToast(`อัปเดตไม่สำเร็จ: ${error.message}`);
-      return;
-    }
+    await api.patch(`/cards/${currentCard.vocab_id}/remembered`, { is_remembered: status });
 
     currentCard.is_remembered = status;
     const inAll = state.vocabs.find(v => v.vocab_id === currentCard.vocab_id);
@@ -1184,41 +1039,24 @@ async function finishQuiz() {
 
   state.latestQuiz = quizResult;
 
-  // 1. บันทึกคะแนนรวมลงตาราง quizzes ใน Supabase
-  const sb = getSupabase();
-  if (sb && state.currentUserId) {
+  // 1. บันทึกคะแนนรวมและคำตอบคำศัพท์ส่วนตัวลง API
+  if (state.currentUserId) {
     try {
-      const { data: quizRow, error: qErr } = await sb
-        .from('quizzes')
-        .insert([{
-          user_id: state.currentUserId,
-          score: score,
-          total_questions: total
-        }])
-        .select()
-        .single();
+      const personalAnswers = quizSession.answersLog
+        .filter(a => a.is_personal && a.card_id && state.vocabs.some(v => v.vocab_id === a.card_id))
+        .map(a => ({
+          card_id: a.card_id,
+          selected_choice: a.selected_choice,
+          is_correct: a.is_correct
+        }));
 
-      // 2. สำหรับคำศัพท์ส่วนตัว: ให้บันทึกคำตอบรายข้อลง quiz_answers เฉพาะเมื่อ card_id เป็นของคำศัพท์ส่วนตัวจริง
-      // สำหรับคำศัพท์จากคลังรวม: ห้ามส่ง card_id ไป quiz_answers เพราะไม่ได้อ้างอิง flashcards
-      if (!qErr && quizRow && quizSession.answersLog.length > 0) {
-        const personalAnswers = quizSession.answersLog
-          .filter(a => a.is_personal && a.card_id && state.vocabs.some(v => v.vocab_id === a.card_id))
-          .map(a => ({
-            quiz_id: quizRow.quiz_id,
-            card_id: a.card_id,
-            selected_choice: a.selected_choice,
-            is_correct: a.is_correct
-          }));
-
-        if (personalAnswers.length > 0) {
-          const { error: aErr } = await sb.from('quiz_answers').insert(personalAnswers);
-          if (aErr) {
-            console.warn('Could not insert personal quiz_answers:', aErr);
-          }
-        }
-      }
+      await api.post('/quizzes', {
+        score: score,
+        total_questions: total,
+        answers: personalAnswers
+      });
     } catch (err) {
-      console.warn('Error saving quiz summary score to Supabase:', err);
+      console.warn('Error saving quiz summary score to API:', err);
     }
   }
 
@@ -1310,8 +1148,7 @@ async function handleCardFormSubmit(e) {
   const meaning = document.getElementById('add-meaning').value.trim();
   const example = document.getElementById('add-example').value.trim();
 
-  const sb = getSupabase();
-  if (!sb || !state.currentUserId) {
+  if (!state.currentUserId) {
     showToast('กรุณาเข้าสู่ระบบก่อนบันทึกข้อมูล');
     return;
   }
@@ -1324,55 +1161,38 @@ async function handleCardFormSubmit(e) {
     const cardId = parseInt(editId);
     showToast('กำลังบันทึกการแก้ไข...');
     try {
-      const { error } = await sb
-        .from('flashcards')
-        .update({
-          vocab_word: word,
-          part_of_speech: pos,
-          category_id: categoryIdNum,
-          meaning_th: meaning,
-          example_sentence: exampleSentence
-        })
-        .eq('card_id', cardId)
-        .eq('user_id', state.currentUserId);
-
-      if (error) {
-        showToast(`แก้ไขไม่สำเร็จ: ${error.message}`);
-        return;
-      }
+      await api.put(`/cards/${cardId}`, {
+        vocab_word: word,
+        part_of_speech: pos,
+        category_id: categoryIdNum,
+        meaning_th: meaning,
+        example_sentence: exampleSentence
+      });
 
       showToast(`แก้ไขคำศัพท์ "${word}" สำเร็จ!`);
       await loadFlashcards();
       openSpecificFlashcard(cardId);
     } catch (err) {
-      showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+      showToast(`แก้ไขไม่สำเร็จ: ${err.message}`);
     }
   } else {
     // ADD MODE
     showToast('กำลังบันทึกคำศัพท์...');
     try {
-      const { error } = await sb
-        .from('flashcards')
-        .insert([{
-          user_id: state.currentUserId,
-          category_id: categoryIdNum,
-          vocab_word: word,
-          part_of_speech: pos,
-          meaning_th: meaning,
-          example_sentence: exampleSentence,
-          is_remembered: false
-        }]);
-
-      if (error) {
-        showToast(`บันทึกไม่สำเร็จ: ${error.message}`);
-        return;
-      }
+      await api.post('/cards', {
+        category_id: categoryIdNum,
+        vocab_word: word,
+        part_of_speech: pos,
+        meaning_th: meaning,
+        example_sentence: exampleSentence,
+        is_remembered: false
+      });
 
       showToast(`บันทึกคำศัพท์ "${word}" สำเร็จ!`);
       await loadFlashcards();
       navigateTo('screen2');
     } catch (err) {
-      showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+      showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
     }
   }
 }
@@ -1397,27 +1217,16 @@ function closeDeleteModal() {
 }
 
 async function executeDeleteVocab() {
-  if (!pendingDeleteVocabId) return;
-  const sb = getSupabase();
-  if (!sb || !state.currentUserId) return;
+  if (!pendingDeleteVocabId || !state.currentUserId) return;
 
   const card = state.vocabs.find(v => v.vocab_id === pendingDeleteVocabId);
   const deletedWord = card ? card.vocab_word : '';
+  const targetId = pendingDeleteVocabId;
 
   showToast('กำลังลบคำศัพท์...');
   try {
-    const { error } = await sb
-      .from('flashcards')
-      .delete()
-      .eq('card_id', pendingDeleteVocabId)
-      .eq('user_id', state.currentUserId);
-
+    await api.del(`/cards/${targetId}`);
     closeDeleteModal();
-
-    if (error) {
-      showToast(`ลบไม่สำเร็จ: ${error.message}`);
-      return;
-    }
 
     showToast(`ลบคำศัพท์ "${deletedWord}" เรียบร้อยแล้ว`);
     await loadFlashcards();
@@ -1505,23 +1314,13 @@ async function handleProfileEditSubmit(e) {
   state.user.student_id = studentId;
   state.user.target_exam = targetExam;
 
-  const sb = getSupabase();
-  if (sb && state.currentUserId) {
+  if (state.currentUserId) {
     showToast('กำลังบันทึกข้อมูลส่วนตัว...');
     try {
-      await sb.from('profiles').upsert({
-        id: state.currentUserId,
+      await api.put('/me', {
         full_name: fullName,
         student_id: studentId,
         target_exam: targetExam
-      });
-
-      await sb.auth.updateUser({
-        data: {
-          full_name: fullName,
-          student_id: studentId,
-          target_exam: targetExam
-        }
       });
     } catch (err) {
       console.warn('Update profile error:', err);
@@ -1536,8 +1335,7 @@ async function handleProfileEditSubmit(e) {
 
 async function resetMockData() {
   if (confirm('คุณต้องการนำเข้า "คำศัพท์ตัวอย่าง 5 คำ (Demo)" เข้าสู่บัญชีของคุณหรือไม่?')) {
-    const sb = getSupabase();
-    if (!sb || !state.currentUserId) {
+    if (!state.currentUserId) {
       showToast('กรุณาเข้าสู่ระบบก่อน');
       return;
     }
@@ -1545,7 +1343,6 @@ async function resetMockData() {
     showToast('กำลังนำเข้าคำศัพท์ตัวอย่าง...');
     try {
       const itemsToInsert = SAMPLE_MOCK_VOCABS.map(v => ({
-        user_id: state.currentUserId,
         category_id: categoryNameToId[v.category_name] || 1,
         vocab_word: v.vocab_word,
         meaning_th: v.meaning_th,
@@ -1554,31 +1351,20 @@ async function resetMockData() {
         is_remembered: false
       }));
 
-      const { error } = await sb.from('flashcards').insert(itemsToInsert);
-      if (error) {
-        showToast(`นำเข้าไม่สำเร็จ: ${error.message}`);
-        return;
-      }
+      await api.post('/cards', { items: itemsToInsert });
 
       showToast('เพิ่มคำศัพท์ตัวอย่าง 5 คำสำเร็จ!');
       await loadFlashcards();
       renderProfile();
       renderDashboard();
     } catch (err) {
-      showToast(`เกิดข้อผิดพลาด: ${err.message}`);
+      showToast(`นำเข้าไม่สำเร็จ: ${err.message}`);
     }
   }
 }
 
 async function logout() {
-  const sb = getSupabase();
-  if (sb) {
-    try {
-      await sb.auth.signOut();
-    } catch (e) {
-      console.warn('Supabase sign out error:', e);
-    }
-  }
+  api.setToken(null);
 
   state.currentUserId = null;
   state.user = null;
@@ -2296,38 +2082,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function initApp() {
   await loadGlobalVocabs();
-  const sb = getSupabase();
-  if (!sb) {
-    console.info('Supabase config ยังไม่ระบุ Publishable key');
+  const token = localStorage.getItem('auth_token');
+  if (!token) {
     navigateTo('screen1');
     return;
   }
 
   try {
-    const { data: { session }, error } = await sb.auth.getSession();
-    if (!error && session && session.user) {
-      await handleAuthSuccess(session);
-    } else {
-      navigateTo('screen1');
-    }
+    const user = await api.get('/me');
+    await handleAuthSuccess(user);
   } catch (err) {
-    console.error('Initial session check error:', err);
+    console.warn('Initial session check error:', err);
+    api.setToken(null);
     navigateTo('screen1');
-  }
-
-  // Listener เมื่อมีการเปลี่ยนแปลง Session / Auth state
-  try {
-    sb.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_OUT') {
-        state.currentUserId = null;
-        state.user = null;
-        state.vocabs = [];
-        state.latestQuiz = null;
-        navigateTo('screen1');
-      }
-    });
-  } catch (err) {
-    console.warn('Auth state change listener error:', err);
   }
 }
 

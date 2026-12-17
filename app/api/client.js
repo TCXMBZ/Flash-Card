@@ -1,8 +1,7 @@
 /**
- * HTTP client for the backend (see backend/openapi.yaml).
- * Not wired into app.js yet: AppState will switch from localStorage to these repos.
+ * HTTP client for the local REST API (/api/v1).
  */
-const API_BASE_URL = 'https://CHANGE-ME.example.com/api/v1';
+const API_BASE_URL = '/api/v1';
 const TOKEN_KEY = 'auth_token';
 
 class ApiError extends Error {
