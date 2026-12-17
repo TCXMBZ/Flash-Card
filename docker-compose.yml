@@ -1,10 +1,13 @@
 services:
-  api:
-    build: ./backend
-    container_name: flash-card-api
+  app:
+    build: .
+    container_name: flash-card-app
+    ports:
+      - "8080:8080"
     environment:
-      PORT: 3000
+      PORT: 8080
       DB_PATH: /data/flashcard.db
+      PUBLIC_DIR: /app/public
       JWT_SECRET: ${JWT_SECRET:-dev-local-secret-change-me}
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-465}
@@ -15,21 +18,25 @@ services:
       - flashcard_data:/data
     restart: unless-stopped
 
-  web:
-    build: .
-    container_name: flash-card-web
-    ports:
-      - "8080:80"
-    depends_on:
-      - api
-    restart: unless-stopped
-
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: flash-card-tunnel
-    command: tunnel --no-autoupdate --url http://web:80
+    command: tunnel --no-autoupdate --url http://app:8080
     depends_on:
-      - web
+      - app
+    restart: unless-stopped
+
+  db-ui:
+    image: coleifer/sqlite-web:latest
+    container_name: flash-card-db-ui
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      SQLITE_DATABASE: /data/flashcard.db
+    volumes:
+      - flashcard_data:/data
+    depends_on:
+      - app
     restart: unless-stopped
 
 volumes:

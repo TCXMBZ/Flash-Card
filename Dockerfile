@@ -1,6 +1,13 @@
-FROM nginx:alpine
+FROM node:22-alpine
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY . /usr/share/nginx/html
+WORKDIR /app
+COPY backend/package.json ./
+RUN npm install --omit=dev
+COPY backend/server.js ./
+COPY app ./public
 
-EXPOSE 80
+ENV PORT=8080
+ENV PUBLIC_DIR=/app/public
+
+EXPOSE 8080
+CMD ["node", "server.js"]

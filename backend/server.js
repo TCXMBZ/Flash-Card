@@ -8,6 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DB_PATH = process.env.DB_PATH || '/data/flashcard.db';
+const PUBLIC_DIR = path.resolve(process.env.PUBLIC_DIR || path.join(__dirname, '..', 'app'));
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-local-secret-change-me';
 const TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -790,6 +791,54 @@ function matchRoute(method, pathname) {
   return null;
 }
 
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+};
+
+function serveStatic(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    sendJson(res, 404, { error: 'Not found' });
+    return;
+  }
+  if (pathname === '/' || pathname === '/app') {
+    res.writeHead(302, { Location: '/app/' });
+    res.end();
+    return;
+  }
+  if (!pathname.startsWith('/app/')) {
+    sendJson(res, 404, { error: 'Not found' });
+    return;
+  }
+
+  let rel = pathname.slice('/app/'.length);
+  if (!rel || rel.endsWith('/')) rel += 'index.html';
+  let target = path.resolve(PUBLIC_DIR, rel);
+  if (!target.startsWith(PUBLIC_DIR + path.sep) && target !== PUBLIC_DIR) {
+    sendJson(res, 403, { error: 'Forbidden' });
+    return;
+  }
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    target = path.join(PUBLIC_DIR, 'index.html');
+  }
+  const ext = path.extname(target).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  fs.createReadStream(target).pipe(res);
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
@@ -803,6 +852,10 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (!url.pathname.startsWith('/api/')) {
+      serveStatic(req, res, url.pathname);
+      return;
+    }
     const matched = matchRoute(req.method, url.pathname);
     if (!matched) {
       sendJson(res, 404, { error: 'Not found' });
