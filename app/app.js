@@ -330,19 +330,110 @@ function renderNavbar(screenId) {
 // ==========================================
 // SCREEN 1: LOGIN / REGISTER CONTROLLER
 // ==========================================
+let pendingVerifyEmail = '';
+let pendingResetEmail = '';
+
+function hideAllAuthSections() {
+  ['auth-login-section', 'auth-register-section', 'auth-verify-section', 'auth-forgot-section', 'auth-reset-section']
+    .forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+}
+
 function switchAuthTab(showRegister) {
+  hideAllAuthSections();
   const loginSection = document.getElementById('auth-login-section');
   const registerSection = document.getElementById('auth-register-section');
   const authTitle = document.getElementById('auth-sub-title');
 
   if (showRegister) {
-    loginSection.style.display = 'none';
     registerSection.style.display = 'block';
     authTitle.innerText = 'สร้างบัญชีใหม่เพื่อเริ่มท่องจำคำศัพท์';
   } else {
     loginSection.style.display = 'block';
-    registerSection.style.display = 'none';
     authTitle.innerText = 'เข้าสู่ระบบเพื่อทบทวนคลังคำศัพท์เตรียมสอบ';
+  }
+}
+
+function showForgotSection() {
+  hideAllAuthSections();
+  document.getElementById('auth-forgot-section').style.display = 'block';
+  document.getElementById('auth-sub-title').innerText = 'รีเซ็ตรหัสผ่าน';
+}
+
+async function handleForgotSubmit(e) {
+  e.preventDefault();
+  const email = document.getElementById('forgot-email-input').value.trim().toLowerCase();
+  if (!email) return;
+  showToast('กำลังส่งรหัส OTP...');
+  try {
+    await api.post('/auth/forgot-password', { email });
+    pendingResetEmail = email;
+    hideAllAuthSections();
+    document.getElementById('auth-reset-section').style.display = 'block';
+    document.getElementById('reset-email-hint').innerText = `ส่งรหัส OTP ไปที่ ${email} แล้ว (ถ้ามีบัญชีในระบบ)`;
+    document.getElementById('reset-code-input').value = '';
+    document.getElementById('reset-new-password').value = '';
+    showToast('ส่งรหัส OTP ไปที่อีเมลแล้ว');
+  } catch (err) {
+    showToast(`ส่งรหัสไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function handleResetSubmit(e) {
+  e.preventDefault();
+  const code = document.getElementById('reset-code-input').value.trim();
+  const newPassword = document.getElementById('reset-new-password').value;
+  if (newPassword.length < 6) {
+    showToast('รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร');
+    return;
+  }
+  showToast('กำลังบันทึกรหัสผ่านใหม่...');
+  try {
+    await api.post('/auth/reset-password', { email: pendingResetEmail, code, newPassword });
+    showToast('เปลี่ยนรหัสผ่านสำเร็จ! กรุณาเข้าสู่ระบบ');
+    switchAuthTab(false);
+    document.getElementById('login-identifier').value = pendingResetEmail;
+  } catch (err) {
+    showToast(`เปลี่ยนรหัสไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+function showVerifySection(email) {
+  pendingVerifyEmail = email;
+  hideAllAuthSections();
+  document.getElementById('auth-verify-section').style.display = 'block';
+  document.getElementById('auth-sub-title').innerText = 'ยืนยันอีเมลเพื่อเปิดใช้งานบัญชี';
+  document.getElementById('verify-email-hint').innerText = `ส่งรหัส 6 หลักไปที่ ${email} แล้ว`;
+  document.getElementById('verify-code-input').value = '';
+}
+
+async function handleVerifySubmit(e) {
+  e.preventDefault();
+  const code = document.getElementById('verify-code-input').value.trim();
+  if (!pendingVerifyEmail || !code) return;
+
+  showToast('กำลังตรวจสอบรหัส...');
+  try {
+    const res = await api.post('/auth/verify-email', { email: pendingVerifyEmail, code });
+    api.setToken(res.token);
+    showToast('ยืนยันอีเมลสำเร็จ!');
+    const user = res.user || await api.get('/me');
+    await handleAuthSuccess(user);
+  } catch (err) {
+    showToast(`ยืนยันไม่สำเร็จ: ${err.message}`);
+  }
+}
+
+async function handleResendCode() {
+  if (!pendingVerifyEmail) return;
+  showToast('กำลังส่งรหัสใหม่...');
+  try {
+    await api.post('/auth/resend-code', { email: pendingVerifyEmail });
+    showToast('ส่งรหัสยืนยันใหม่แล้ว');
+  } catch (err) {
+    showToast(`ส่งรหัสไม่สำเร็จ: ${err.message}`);
   }
 }
 
@@ -359,6 +450,11 @@ async function handleLoginSubmit(e) {
     const user = res.user || await api.get('/me');
     await handleAuthSuccess(user);
   } catch (err) {
+    if (err.code === 'EMAIL_NOT_VERIFIED' && identifier.includes('@')) {
+      showToast('กรุณายืนยันอีเมลก่อนเข้าสู่ระบบ');
+      showVerifySection(identifier.toLowerCase());
+      return;
+    }
     showToast(`เข้าสู่ระบบไม่สำเร็จ: ${translateAuthError(err.message)}`);
   }
 }
@@ -386,7 +482,10 @@ async function handleRegisterSubmit(e) {
       student_id: studentId
     });
 
-    if (res && res.token) {
+    if (res && res.requiresVerification) {
+      showToast('ส่งรหัสยืนยันไปที่อีเมลแล้ว');
+      showVerifySection(res.email || email);
+    } else if (res && res.token) {
       api.setToken(res.token);
       showToast('สมัครสมาชิกและเข้าสู่ระบบสำเร็จ!');
       const user = res.user || await api.get('/me');

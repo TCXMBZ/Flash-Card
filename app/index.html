@@ -32,6 +32,8 @@
             <button type="submit" class="btn btn-primary btn-block">เข้าสู่ระบบ</button>
             <p style="text-align: center; margin-top: 20px;">
               <span class="link" onclick="switchAuthTab(true)">ยังไม่มีบัญชี? สมัครใช้งาน</span>
+              &nbsp;·&nbsp;
+              <span class="link" onclick="showForgotSection()">ลืมรหัสผ่าน?</span>
             </p>
           </form>
         </div>
@@ -63,6 +65,54 @@
             <button type="submit" class="btn btn-primary btn-block">สมัครสมาชิก</button>
             <p style="text-align: center; margin-top: 20px;">
               <span class="link" onclick="switchAuthTab(false)">มีบัญชีอยู่แล้ว? เข้าสู่ระบบ</span>
+            </p>
+          </form>
+        </div>
+
+        <div id="auth-verify-section" style="display: none;">
+          <form onsubmit="handleVerifySubmit(event)">
+            <p id="verify-email-hint" class="subtitle" style="margin-bottom: 16px;">กรอกรหัส 6 หลักที่ส่งไปยังอีเมลของคุณ</p>
+            <div class="form-group" style="margin-bottom: 20px;">
+              <label class="form-label">รหัสยืนยัน (OTP 6 หลัก)</label>
+              <input type="text" id="verify-code-input" class="form-input" maxlength="6" inputmode="numeric" placeholder="เช่น 123456" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">ยืนยันรหัส</button>
+            <p style="text-align: center; margin-top: 16px;">
+              <span class="link" onclick="handleResendCode()">ส่งรหัสใหม่อีกครั้ง</span>
+              &nbsp;·&nbsp;
+              <span class="link" onclick="switchAuthTab(false)">กลับหน้าเข้าสู่ระบบ</span>
+            </p>
+          </form>
+        </div>
+
+        <div id="auth-forgot-section" style="display: none;">
+          <form onsubmit="handleForgotSubmit(event)">
+            <p class="subtitle" style="margin-bottom: 16px;">กรอกอีเมลที่สมัครไว้เพื่อรับรหัส OTP 6 หลัก</p>
+            <div class="form-group" style="margin-bottom: 20px;">
+              <label class="form-label">อีเมล</label>
+              <input type="email" id="forgot-email-input" class="form-input" placeholder="อีเมลของคุณ" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">ส่งรหัส OTP</button>
+            <p style="text-align: center; margin-top: 16px;">
+              <span class="link" onclick="switchAuthTab(false)">กลับหน้าเข้าสู่ระบบ</span>
+            </p>
+          </form>
+        </div>
+
+        <div id="auth-reset-section" style="display: none;">
+          <form onsubmit="handleResetSubmit(event)">
+            <p id="reset-email-hint" class="subtitle" style="margin-bottom: 16px;">กรอกรหัส OTP 6 หลักและรหัสผ่านใหม่</p>
+            <div class="form-group">
+              <label class="form-label">รหัสยืนยัน (OTP 6 หลัก)</label>
+              <input type="text" id="reset-code-input" class="form-input" maxlength="6" inputmode="numeric" placeholder="เช่น 123456" required>
+            </div>
+            <div class="form-group" style="margin-bottom: 20px;">
+              <label class="form-label">รหัสผ่านใหม่</label>
+              <input type="password" id="reset-new-password" class="form-input" placeholder="อย่างน้อย 6 ตัวอักษร" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">บันทึกรหัสผ่านใหม่</button>
+            <p style="text-align: center; margin-top: 16px;">
+              <span class="link" onclick="switchAuthTab(false)">กลับหน้าเข้าสู่ระบบ</span>
             </p>
           </form>
         </div>
@@ -500,8 +550,8 @@
 
   </div>
 
-  <script src="api/client.js"></script>
-  <script src="app.js"></script>
+  <script src="api/client.js?v=3"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
 

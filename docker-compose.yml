@@ -6,6 +6,11 @@ services:
       PORT: 3000
       DB_PATH: /data/flashcard.db
       JWT_SECRET: ${JWT_SECRET:-dev-local-secret-change-me}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - flashcard_data:/data
     restart: unless-stopped

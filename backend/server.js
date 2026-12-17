@@ -10,12 +10,21 @@ const PORT = Number(process.env.PORT) || 3000;
 const DB_PATH = process.env.DB_PATH || '/data/flashcard.db';
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-local-secret-change-me';
 const TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
+let nodemailer = null;
+try {
+  nodemailer = require('nodemailer');
+} catch {
+  // Optional on host if only running inside Docker
+}
+
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = 'ERROR') {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -34,6 +43,9 @@ function initDatabase(dbPath) {
       full_name TEXT,
       student_id TEXT,
       target_exam TEXT DEFAULT 'TOEIC & IT Vocab',
+      is_verified INTEGER DEFAULT 0,
+      verify_code TEXT,
+      verify_expires_at TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -71,6 +83,13 @@ function initDatabase(dbPath) {
       is_correct INTEGER NOT NULL
     );
   `);
+
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!cols.includes('is_verified')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_verified INTEGER DEFAULT 1;');
+    db.exec('ALTER TABLE users ADD COLUMN verify_code TEXT;');
+    db.exec('ALTER TABLE users ADD COLUMN verify_expires_at TEXT;');
+  }
 
   const seedCategory = db.prepare(
     'INSERT OR IGNORE INTO categories (category_id, category_name) VALUES (?, ?)'
@@ -244,6 +263,34 @@ function validateCardInput(item) {
   };
 }
 
+function generateOtp() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+async function sendVerifyEmail(toEmail, code, purpose = 'verify') {
+  const user = process.env.SMTP_USER || '';
+  const pass = process.env.SMTP_PASS || '';
+  if (!user || !pass || !nodemailer) {
+    console.log(`[DEV] ${purpose === 'reset' ? 'Reset' : 'Verify'} code for ${toEmail}: ${code}`);
+    return;
+  }
+  const port = Number(process.env.SMTP_PORT) || 465;
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+  const isReset = purpose === 'reset';
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM || `Student Vocab <${user}>`,
+    to: toEmail,
+    subject: isReset ? 'รหัสรีเซ็ตรหัสผ่าน Student Vocab' : 'รหัสยืนยันอีเมล Student Vocab',
+    text: `${isReset ? 'รหัสรีเซ็ตรหัสผ่าน' : 'รหัสยืนยัน'}ของคุณคือ: ${code} (หมดอายุใน 10 นาที)`,
+    html: `<p>${isReset ? 'รหัสรีเซ็ตรหัสผ่าน' : 'รหัสยืนยัน'}ของคุณคือ: <strong style="font-size:20px;letter-spacing:3px;">${code}</strong></p><p>รหัสนี้หมดอายุใน 10 นาที</p>`,
+  });
+}
+
 function isUniqueConstraintError(err) {
   const msg = String(err && err.message ? err.message : '');
   return msg.includes('UNIQUE constraint failed') || err?.errcode === 2067;
@@ -260,7 +307,7 @@ const routes = [
     method: 'POST',
     pattern: '/api/v1/auth/register',
     auth: false,
-    handler: ({ body, res }) => {
+    handler: async ({ body, res }) => {
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
       if (!email || password.length < 6) {
@@ -276,22 +323,136 @@ const routes = [
           : 'TOEIC & IT Vocab';
 
       const passwordHash = hashPassword(password);
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+
       try {
-        const result = db
-          .prepare(
-            `INSERT INTO users (username, email, password_hash, full_name, student_id, target_exam)
-             VALUES (?, ?, ?, ?, ?, ?)`
-          )
-          .run(username, email, passwordHash, fullName, studentId, targetExam);
-        const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
-        const token = signJwt(user.id);
-        sendJson(res, 201, { token, user: sanitizeUser(user) });
+        db.prepare(
+          `INSERT INTO users (username, email, password_hash, full_name, student_id, target_exam, is_verified, verify_code, verify_expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
+        ).run(username, email, passwordHash, fullName, studentId, targetExam, code, expiresAt);
       } catch (err) {
         if (isUniqueConstraintError(err)) {
           throw new HttpError(409, 'Email or username already exists');
         }
         throw err;
       }
+
+      try {
+        await sendVerifyEmail(email, code);
+      } catch (err) {
+        db.prepare('DELETE FROM users WHERE email = ? AND is_verified = 0').run(email);
+        console.error('Failed to send verification email:', err);
+        throw new HttpError(502, 'Failed to send verification email');
+      }
+
+      sendJson(res, 201, { requiresVerification: true, email });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/api/v1/auth/verify-email',
+    auth: false,
+    handler: ({ body, res }) => {
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      if (!email || !code) {
+        throw new HttpError(400, 'Email and verification code are required');
+      }
+      const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (!user) {
+        throw new HttpError(404, 'User not found');
+      }
+      if (user.is_verified) {
+        const token = signJwt(user.id);
+        sendJson(res, 200, { token, user: sanitizeUser(user) });
+        return;
+      }
+      if (!user.verify_code || user.verify_code !== code) {
+        throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
+      }
+      if (!user.verify_expires_at || Date.now() > Date.parse(user.verify_expires_at)) {
+        throw new HttpError(400, 'Verification code expired', 'CODE_EXPIRED');
+      }
+      db.prepare(
+        'UPDATE users SET is_verified = 1, verify_code = NULL, verify_expires_at = NULL WHERE id = ?'
+      ).run(user.id);
+      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+      const token = signJwt(updated.id);
+      sendJson(res, 200, { token, user: sanitizeUser(updated) });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/api/v1/auth/resend-code',
+    auth: false,
+    handler: async ({ body, res }) => {
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!email) {
+        throw new HttpError(400, 'Email is required');
+      }
+      const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (!user || user.is_verified) {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const code = generateOtp();
+      const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+      db.prepare('UPDATE users SET verify_code = ?, verify_expires_at = ? WHERE id = ?').run(
+        code,
+        expiresAt,
+        user.id
+      );
+      await sendVerifyEmail(email, code);
+      sendJson(res, 200, { ok: true });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/api/v1/auth/forgot-password',
+    auth: false,
+    handler: async ({ body, res }) => {
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!email) {
+        throw new HttpError(400, 'Email is required');
+      }
+      const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (user) {
+        const code = generateOtp();
+        const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+        db.prepare('UPDATE users SET verify_code = ?, verify_expires_at = ? WHERE id = ?').run(
+          code,
+          expiresAt,
+          user.id
+        );
+        await sendVerifyEmail(email, code, 'reset');
+      }
+      sendJson(res, 200, { ok: true });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/api/v1/auth/reset-password',
+    auth: false,
+    handler: ({ body, res }) => {
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+      if (!email || !code || newPassword.length < 6) {
+        throw new HttpError(400, 'Email, code, and new password (min 6 chars) are required');
+      }
+      const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (!user || !user.verify_code || user.verify_code !== code) {
+        throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
+      }
+      if (!user.verify_expires_at || Date.now() > Date.parse(user.verify_expires_at)) {
+        throw new HttpError(400, 'Verification code expired', 'CODE_EXPIRED');
+      }
+      const passwordHash = hashPassword(newPassword);
+      db.prepare(
+        'UPDATE users SET password_hash = ?, is_verified = 1, verify_code = NULL, verify_expires_at = NULL WHERE id = ?'
+      ).run(passwordHash, user.id);
+      sendJson(res, 200, { ok: true });
     },
   },
   {
@@ -310,6 +471,9 @@ const routes = [
         .get(identifier.toLowerCase(), identifier);
       if (!user || !verifyPassword(password, user.password_hash)) {
         throw new HttpError(401, 'Invalid credentials');
+      }
+      if (!user.is_verified) {
+        throw new HttpError(403, 'Email not verified', 'EMAIL_NOT_VERIFIED');
       }
       const token = signJwt(user.id);
       sendJson(res, 200, { token, user: sanitizeUser(user) });
@@ -659,7 +823,7 @@ const server = http.createServer(async (req, res) => {
     });
   } catch (err) {
     if (err instanceof HttpError) {
-      sendJson(res, err.status, { error: err.message });
+      sendJson(res, err.status, { error: { code: err.code, message: err.message } });
       return;
     }
     console.error(err);

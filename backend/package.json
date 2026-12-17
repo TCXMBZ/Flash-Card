@@ -1,12 +1,12 @@
 {
-  "name": "flashcard-backend",
+  "name": "flash-card-api",
   "version": "1.0.0",
   "private": true,
   "type": "commonjs",
   "scripts": {
     "start": "node server.js"
   },
-  "engines": {
-    "node": ">=22.0.0"
+  "dependencies": {
+    "nodemailer": "^6.10.0"
   }
 }
