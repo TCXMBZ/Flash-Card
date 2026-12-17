@@ -19,19 +19,21 @@ if not exist "%SRC%" (
   goto :done
 )
 
-echo [IMPORT] Stopping app container...
-docker compose stop app
+echo [IMPORT] Stopping app and db-ui containers...
+docker compose stop app db-ui
 if errorlevel 1 goto :done
 
-echo [IMPORT] Copying %SRC% into flash-card-app:%DB_PATH%...
+echo [IMPORT] Clearing WAL/SHM and copying %SRC% into volume...
+docker compose run --rm --no-deps --entrypoint sh app -c "rm -f %DB_PATH%-wal %DB_PATH%-shm"
+if errorlevel 1 goto :done
+
 docker cp "%SRC%" "flash-card-app:%DB_PATH%"
 if errorlevel 1 goto :done
 
-echo [IMPORT] Starting app container...
-docker compose start app
-docker exec flash-card-app sh -c "rm -f %DB_PATH%-wal %DB_PATH%-shm" >nul 2>&1
+echo [IMPORT] Starting app and db-ui containers...
+docker compose start app db-ui
 
 echo [OK] Database imported from %SRC%
 
 :done
-if /i not "%~1"=="--no-pause" pause
+echo %* | find /i "--no-pause" >nul || pause

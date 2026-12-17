@@ -167,6 +167,15 @@ const SAMPLE_MOCK_VOCABS = [
 // ==========================================
 // CATEGORY MAPPING & CACHING
 // ==========================================
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let categoryNameToId = { 'TOEIC': 1, 'IT Vocab': 2, 'General English': 3 };
 let categoryIdToName = { 1: 'TOEIC', 2: 'IT Vocab', 3: 'General English' };
 
@@ -185,7 +194,10 @@ async function loadCategories() {
       // Update dropdown option in screen4
       const catSelect = document.getElementById('add-category');
       if (catSelect) {
-        catSelect.innerHTML = data.map(c => `<option value="${c.category_name}">${c.category_name}</option>`).join('');
+        catSelect.innerHTML = data.map(c => {
+          const name = escapeHtml(c.category_name);
+          return `<option value="${name}">${name}</option>`;
+        }).join('');
       }
     }
   } catch (err) {
@@ -627,15 +639,15 @@ function renderDashboard() {
   } else {
     urgentContainer.innerHTML = unrememberedList.map(item => `
       <div class="word-row">
-        <div class="main" onclick="openSpecificFlashcard(${item.vocab_id})">
-          <div class="w">${item.vocab_word}</div>
-          <div class="m">${item.meaning_th}</div>
+        <div class="main" onclick="openSpecificFlashcard(${Number(item.vocab_id)})">
+          <div class="w">${escapeHtml(item.vocab_word)}</div>
+          <div class="m">${escapeHtml(item.meaning_th)}</div>
         </div>
-        <span class="badge ${item.category_id === 'TOEIC' ? 'badge-warning' : 'badge-primary'}">${item.category_id}</span>
-        <button class="icon-btn" title="แก้ไข" onclick="event.stopPropagation(); openEditForm(${item.vocab_id});">
+        <span class="badge ${item.category_id === 'TOEIC' ? 'badge-warning' : 'badge-primary'}">${escapeHtml(item.category_id)}</span>
+        <button class="icon-btn" title="แก้ไข" onclick="event.stopPropagation(); openEditForm(${Number(item.vocab_id)});">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>
-        <button class="icon-btn danger" title="ลบ" onclick="event.stopPropagation(); confirmDeleteVocab(${item.vocab_id});">
+        <button class="icon-btn danger" title="ลบ" onclick="event.stopPropagation(); confirmDeleteVocab(${Number(item.vocab_id)});">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
@@ -1033,12 +1045,19 @@ function renderQuizQuestion() {
   // Render choices
   const letters = ['ก', 'ข', 'ค', 'ง'];
   const container = document.getElementById('quiz-choices-container');
-  container.innerHTML = currentQ.choices.map((c, i) => `
-    <button class="quiz-choice-btn" onclick="selectQuizChoice(this, ${c.isCorrect}, '${c.text.replace(/'/g, "\\'")}')">
-      <span class="choice-key-badge">${letters[i] || (i + 1)}</span>
-      <span>${c.text}</span>
-    </button>
-  `).join('');
+  container.innerHTML = '';
+  currentQ.choices.forEach((c, i) => {
+    const btn = document.createElement('button');
+    btn.className = 'quiz-choice-btn';
+    btn.onclick = () => selectQuizChoice(btn, c.isCorrect, c.text);
+    const keySpan = document.createElement('span');
+    keySpan.className = 'choice-key-badge';
+    keySpan.textContent = letters[i] || String(i + 1);
+    const textSpan = document.createElement('span');
+    textSpan.textContent = c.text;
+    btn.append(keySpan, textSpan);
+    container.appendChild(btn);
+  });
 
   // Start timer (คงการทำงานเดิมของเวลา 15 วิ)
   quizSession.timerInterval = setInterval(() => {
@@ -1409,10 +1428,6 @@ async function handleProfileEditSubmit(e) {
   const studentId = document.getElementById('edit-studentid').value.trim();
   const targetExam = document.getElementById('edit-targetexam').value.trim();
 
-  state.user.full_name = fullName;
-  state.user.student_id = studentId;
-  state.user.target_exam = targetExam;
-
   if (state.currentUserId) {
     showToast('กำลังบันทึกข้อมูลส่วนตัว...');
     try {
@@ -1422,9 +1437,14 @@ async function handleProfileEditSubmit(e) {
         target_exam: targetExam
       });
     } catch (err) {
-      console.warn('Update profile error:', err);
+      showToast(`บันทึกไม่สำเร็จ: ${err.message}`);
+      return;
     }
   }
+
+  state.user.full_name = fullName;
+  state.user.student_id = studentId;
+  state.user.target_exam = targetExam;
 
   closeEditProfileModal();
   showToast('อัปเดตข้อมูลส่วนตัวสำเร็จ!');
@@ -2188,7 +2208,8 @@ async function initApp() {
   }
 
   try {
-    const user = await api.get('/me');
+    const res = await api.get('/me');
+    const user = (res && res.user) ? res.user : res;
     await handleAuthSuccess(user);
   } catch (err) {
     console.warn('Initial session check error:', err);

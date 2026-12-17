@@ -50,6 +50,8 @@ function initDatabase(dbPath) {
       is_verified INTEGER DEFAULT 0,
       verify_code TEXT,
       verify_expires_at TEXT,
+      verify_attempts INTEGER DEFAULT 0,
+      token_version INTEGER DEFAULT 1,
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -94,6 +96,12 @@ function initDatabase(dbPath) {
     db.exec('ALTER TABLE users ADD COLUMN verify_code TEXT;');
     db.exec('ALTER TABLE users ADD COLUMN verify_expires_at TEXT;');
   }
+  if (!cols.includes('verify_attempts')) {
+    db.exec('ALTER TABLE users ADD COLUMN verify_attempts INTEGER DEFAULT 0;');
+  }
+  if (!cols.includes('token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1;');
+  }
 
   const seedCategory = db.prepare(
     'INSERT OR IGNORE INTO categories (category_id, category_name) VALUES (?, ?)'
@@ -123,11 +131,11 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(derived, expected);
 }
 
-function signJwt(userId) {
+function signJwt(userId, tokenVersion = 1) {
   const now = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
-    JSON.stringify({ sub: userId, iat: now, exp: now + TOKEN_TTL_SECONDS })
+    JSON.stringify({ sub: userId, ver: tokenVersion, iat: now, exp: now + TOKEN_TTL_SECONDS })
   ).toString('base64url');
   const sig = crypto
     .createHmac('sha256', JWT_SECRET)
@@ -235,8 +243,8 @@ function authenticate(req) {
     throw new HttpError(401, 'Invalid or expired token');
   }
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub);
-  if (!user) {
-    throw new HttpError(401, 'User not found');
+  if (!user || !user.is_verified || (payload.ver || 1) !== (user.token_version || 1)) {
+    throw new HttpError(401, 'Invalid or expired token');
   }
   return user;
 }
@@ -293,6 +301,51 @@ async function sendVerifyEmail(toEmail, code, purpose = 'verify') {
     text: `${isReset ? 'รหัสรีเซ็ตรหัสผ่าน' : 'รหัสยืนยัน'}ของคุณคือ: ${code} (หมดอายุใน 10 นาที)`,
     html: `<p>${isReset ? 'รหัสรีเซ็ตรหัสผ่าน' : 'รหัสยืนยัน'}ของคุณคือ: <strong style="font-size:20px;letter-spacing:3px;">${code}</strong></p><p>รหัสนี้หมดอายุใน 10 นาที</p>`,
   });
+}
+
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_COOLDOWN_MS = 60 * 1000;
+
+function verifyUserOtp(user, code) {
+  if (!user || !user.verify_code || !user.verify_expires_at) {
+    throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
+  }
+  if (Date.now() > Date.parse(user.verify_expires_at)) {
+    throw new HttpError(400, 'Verification code expired', 'CODE_EXPIRED');
+  }
+  const expected = Buffer.from(user.verify_code);
+  const actual = Buffer.from(code);
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    const attempts = (user.verify_attempts || 0) + 1;
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      db.prepare(
+        'UPDATE users SET verify_code = NULL, verify_expires_at = NULL, verify_attempts = 0 WHERE id = ?'
+      ).run(user.id);
+      throw new HttpError(429, 'Too many invalid attempts. Request a new code.', 'CODE_LOCKED');
+    }
+    db.prepare('UPDATE users SET verify_attempts = ? WHERE id = ?').run(attempts, user.id);
+    throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
+  }
+}
+
+async function issueOtpForUser(user, purpose) {
+  if (user.verify_expires_at) {
+    const issuedAt = Date.parse(user.verify_expires_at) - OTP_TTL_MS;
+    if (Date.now() - issuedAt < OTP_COOLDOWN_MS) {
+      throw new HttpError(429, 'Please wait 60 seconds before requesting a new code');
+    }
+  }
+  const code = generateOtp();
+  const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+  db.prepare(
+    'UPDATE users SET verify_code = ?, verify_expires_at = ?, verify_attempts = 0 WHERE id = ?'
+  ).run(code, expiresAt, user.id);
+  try {
+    await sendVerifyEmail(user.email, code, purpose);
+  } catch (err) {
+    console.error('Failed to send OTP email:', err);
+    throw new HttpError(502, 'Failed to send verification email');
+  }
 }
 
 function isUniqueConstraintError(err) {
@@ -365,24 +418,19 @@ const routes = [
       }
       const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
       if (!user) {
-        throw new HttpError(404, 'User not found');
+        throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
       }
       if (user.is_verified) {
-        const token = signJwt(user.id);
+        const token = signJwt(user.id, user.token_version || 1);
         sendJson(res, 200, { token, user: sanitizeUser(user) });
         return;
       }
-      if (!user.verify_code || user.verify_code !== code) {
-        throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
-      }
-      if (!user.verify_expires_at || Date.now() > Date.parse(user.verify_expires_at)) {
-        throw new HttpError(400, 'Verification code expired', 'CODE_EXPIRED');
-      }
+      verifyUserOtp(user, code);
       db.prepare(
-        'UPDATE users SET is_verified = 1, verify_code = NULL, verify_expires_at = NULL WHERE id = ?'
+        'UPDATE users SET is_verified = 1, verify_code = NULL, verify_expires_at = NULL, verify_attempts = 0 WHERE id = ?'
       ).run(user.id);
       const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-      const token = signJwt(updated.id);
+      const token = signJwt(updated.id, updated.token_version || 1);
       sendJson(res, 200, { token, user: sanitizeUser(updated) });
     },
   },
@@ -396,18 +444,9 @@ const routes = [
         throw new HttpError(400, 'Email is required');
       }
       const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-      if (!user || user.is_verified) {
-        sendJson(res, 200, { ok: true });
-        return;
+      if (user && !user.is_verified) {
+        await issueOtpForUser(user, 'verify');
       }
-      const code = generateOtp();
-      const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
-      db.prepare('UPDATE users SET verify_code = ?, verify_expires_at = ? WHERE id = ?').run(
-        code,
-        expiresAt,
-        user.id
-      );
-      await sendVerifyEmail(email, code);
       sendJson(res, 200, { ok: true });
     },
   },
@@ -422,14 +461,7 @@ const routes = [
       }
       const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
       if (user) {
-        const code = generateOtp();
-        const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
-        db.prepare('UPDATE users SET verify_code = ?, verify_expires_at = ? WHERE id = ?').run(
-          code,
-          expiresAt,
-          user.id
-        );
-        await sendVerifyEmail(email, code, 'reset');
+        await issueOtpForUser(user, 'reset');
       }
       sendJson(res, 200, { ok: true });
     },
@@ -446,15 +478,10 @@ const routes = [
         throw new HttpError(400, 'Email, code, and new password (min 6 chars) are required');
       }
       const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-      if (!user || !user.verify_code || user.verify_code !== code) {
-        throw new HttpError(400, 'Invalid verification code', 'INVALID_CODE');
-      }
-      if (!user.verify_expires_at || Date.now() > Date.parse(user.verify_expires_at)) {
-        throw new HttpError(400, 'Verification code expired', 'CODE_EXPIRED');
-      }
+      verifyUserOtp(user, code);
       const passwordHash = hashPassword(newPassword);
       db.prepare(
-        'UPDATE users SET password_hash = ?, is_verified = 1, verify_code = NULL, verify_expires_at = NULL WHERE id = ?'
+        'UPDATE users SET password_hash = ?, is_verified = 1, verify_code = NULL, verify_expires_at = NULL, verify_attempts = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
       ).run(passwordHash, user.id);
       sendJson(res, 200, { ok: true });
     },
@@ -479,7 +506,7 @@ const routes = [
       if (!user.is_verified) {
         throw new HttpError(403, 'Email not verified', 'EMAIL_NOT_VERIFIED');
       }
-      const token = signJwt(user.id);
+      const token = signJwt(user.id, user.token_version || 1);
       sendJson(res, 200, { token, user: sanitizeUser(user) });
     },
   },
@@ -521,6 +548,7 @@ const routes = [
         }
         updates.push('password_hash = ?');
         params.push(hashPassword(body.password));
+        updates.push('token_version = COALESCE(token_version, 1) + 1');
       }
 
       if (updates.length > 0) {
@@ -843,20 +871,20 @@ function serveStatic(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (!url.pathname.startsWith('/api/')) {
       serveStatic(req, res, url.pathname);
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
       return;
     }
     const matched = matchRoute(req.method, url.pathname);

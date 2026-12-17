@@ -4,6 +4,7 @@
 .idea
 .env
 backup
+backups
 Dockerfile
 docker-compose.yml
 .dockerignore

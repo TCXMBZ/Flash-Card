@@ -15,8 +15,8 @@ if exist ".env" (
 ) else (
   echo [SETUP] Creating .env from .env.example...
   copy /Y ".env.example" ".env" >nul
-  for /f "delims=" %%S in ('powershell -NoProfile -Command "-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })"') do set "RAND_JWT=%%S"
-  powershell -NoProfile -Command "(Get-Content '.env') -replace '^JWT_SECRET=.*', ('JWT_SECRET=' + $env:RAND_JWT) | Set-Content '.env' -Encoding utf8"
+  for /f "delims=" %%S in ('powershell -NoProfile -Command "$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); ($b | ForEach-Object { $_.ToString('x2') }) -join ''" ') do set "RAND_JWT=%%S"
+  powershell -NoProfile -Command "$c = (Get-Content '.env') -replace '^JWT_SECRET=.*', ('JWT_SECRET=' + $env:RAND_JWT); [System.IO.File]::WriteAllLines((Resolve-Path '.env'), $c, [System.Text.UTF8Encoding]::new($false))"
   echo [OK] .env created with random JWT_SECRET. Edit .env if you want Gmail SMTP.
 )
 
