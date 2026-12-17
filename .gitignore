@@ -1,6 +1,7 @@
 # Supabase configuration with keys (DO NOT COMMIT)
 app/supabase-config.js
 .env
+urls.log
 
 # OS files
 .DS_Store
