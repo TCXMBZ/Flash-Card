@@ -34,10 +34,17 @@ if errorlevel 1 (
   goto :done
 )
 
+set "APP_PORT=8080"
+set "DB_UI_PORT=8081"
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+  if "%%A"=="APP_PORT" set "APP_PORT=%%B"
+  if "%%A"=="DB_UI_PORT" set "DB_UI_PORT=%%B"
+)
+
 echo.
 echo [READY]
-echo   App:   http://localhost:8080
-echo   DB UI: http://localhost:8081
+echo   App:   http://localhost:%APP_PORT%
+echo   DB UI: http://localhost:%DB_UI_PORT%
 for /f "delims=" %%U in ('powershell -NoProfile -Command "(docker logs flash-card-tunnel 2>&1 | Select-String -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' | Select-Object -Last 1).Matches.Value"') do set "PUB_URL=%%U"
 if defined PUB_URL (
   echo   Public: !PUB_URL!

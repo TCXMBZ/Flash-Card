@@ -4,6 +4,7 @@
 !.env.example
 app/supabase-config.js
 urls.log
+backups/
 
 # Dependencies and local SQLite databases
 node_modules/

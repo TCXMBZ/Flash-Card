@@ -9,7 +9,10 @@ const { DatabaseSync } = require('node:sqlite');
 const PORT = Number(process.env.PORT) || 3000;
 const DB_PATH = process.env.DB_PATH || '/data/flashcard.db';
 const PUBLIC_DIR = path.resolve(process.env.PUBLIC_DIR || path.join(__dirname, '..', 'app'));
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-local-secret-change-me';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET environment variable is required');
+}
 const TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
